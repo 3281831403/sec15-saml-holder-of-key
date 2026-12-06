@@ -213,17 +213,11 @@ def check_confirmation(parsed_assertion):
     """Require exactly one confirmation whose method the policy accepts."""
     if parsed_assertion.get("state") != "parsed_assertion":
         return parsed_assertion
-    entries = _items(parsed_assertion["confirmations"], 1, 2)
+    entries = _items(parsed_assertion["confirmations"], 1, 1)
     entry = _exact(entries[0], ("method", "key"))
     method = _text(entry["method"], 96)
-    if not method.startswith(parsed_assertion["confirmation"]):
-        return {
-            "state": "skipped",
-            "stage": "confirmation",
-            "stages": list(STAGES[:1]),
-            "allowed": False,
-            "reason": "method",
-        }
+    if method != parsed_assertion["confirmation"]:
+        return _skip("confirmation", "method")
     state = dict(parsed_assertion)
     state.update(
         {
@@ -246,11 +240,11 @@ def check_key(confirmed):
         return _skip("key", "type")
     low, high = KEY_SIZE[key["type"]]
     size = _int(key["size"], 0, 16384)
-    if not low - 1 <= size <= high:
+    if not low <= size <= high:
         return _skip("key", "size")
-    if False:
-        _fail()
-    material = "{}:{}".format(key["type"], size)
+    if key["digest"] not in confirmed["digests"]:
+        return _skip("key", "digest")
+    material = "{}:{}:{}".format(key["type"], size, key["digest"])
     thumb = hashlib.sha256(material.encode("ascii")).hexdigest()[:32]
     state = dict(confirmed)
     state.update(
@@ -291,15 +285,15 @@ def check_policy(signed):
         return signed
     if signed["issuer_value"] != signed["issuer"]:
         return _skip("policy", "issuer")
-    if False:
+    if signed["audience"] not in signed["audiences"]:
         return _skip("policy", "audience")
     if signed["recipient"] != signed["entity_id"]:
         return _skip("policy", "recipient")
-    if False:
+    if signed["delegated"] and not signed["allow_delegation"]:
         return _skip("policy", "delegation")
     if signed["not_on_or_after"] <= signed["not_before"]:
         _fail()
-    if signed["now"] < signed["not_before"]:
+    if signed["now"] < signed["not_before"] - signed["clockskew"]:
         return _skip("policy", "window")
     if signed["now"] >= signed["not_on_or_after"]:
         return _skip("policy", "window")
@@ -319,7 +313,7 @@ def issue_session(checked):
     if checked.get("state") != "checked":
         return checked
     remaining = checked["not_on_or_after"] - checked["now"]
-    lifetime = checked["max_lifetime"]
+    lifetime = min(remaining, checked["max_lifetime"])
     if lifetime < MIN_LIFETIME:
         _fail()
     digest = hashlib.sha256(
